@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Move a project folder and carry Claude Code's per-project state with it.
+
+usage: relocate OLD NEW [--apply] [--config-dir DIR ...] [--search ROOT ...]
+
+Without --apply it only prints the plan. With --apply it:
+  1. moves OLD to NEW;
+  2. in every Claude config dir (default: each ~/.claude* dir that has a
+     projects/ folder), renames projects/<slug of OLD or a folder under it>
+     to the slug of its new path, merging into an existing target without
+     overwriting anything, and rewrites "cwd" in the session files there;
+  3. rewrites the matching keys of each config's .claude.json "projects" map
+     and the "project" field of its history.jsonl (a .bak-relocate copy first);
+  4. runs `git worktree repair` in every git repo under NEW;
+  5. lists every file under the --search roots (plus NEW) that still mentions
+     OLD, for you to fix by hand.
+It never deletes anything.
+"""
+import argparse, datetime, glob, json, os, re, shutil, subprocess, sys
+
+SKIP = {"node_modules", ".git", ".next", ".turbo", ".venv", "venv", "__pycache__", "dist", "build", ".cache"}
+TEXT_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".sh", ".py", ".ts", ".tsx", ".js", ".mjs", ".conf", ".ini", ""}
+
+
+def slug(path):
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def under(path, root):
+    return path == root or path.startswith(root + "/")
+
+
+def moved(path, old, new):
+    return new + path[len(old):] if under(path, old) else path
+
+
+def subdirs(root):
+    for d, dirs, _ in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in SKIP]
+        yield d
+
+
+def session_cwd(project_dir):
+    for f in sorted(glob.glob(os.path.join(project_dir, "*.jsonl"))):
+        with open(f, errors="ignore") as fh:
+            for line in fh:
+                m = re.search(r'"cwd":"((?:[^"\\]|\\.)*)"', line)
+                if m:
+                    return json.loads('"' + m.group(1) + '"')
+    return None
+
+
+def config_dirs(given):
+    if given:
+        return [os.path.abspath(os.path.expanduser(d)) for d in given]
+    home = os.path.expanduser("~")
+    return sorted(d for d in glob.glob(os.path.join(home, ".claude*")) if os.path.isdir(os.path.join(d, "projects")))
+
+
+def claude_json(cfg):
+    inside = os.path.join(cfg, ".claude.json")
+    if os.path.exists(inside):
+        return inside
+    beside = cfg + ".json"  # ~/.claude keeps its file at ~/.claude.json
+    return beside if os.path.exists(beside) else None
+
+
+def plan_projects(cfg, old, new, old_paths):
+    """[(src_dir, dst_dir, old_path)] for project folders that belong under OLD."""
+    pdir = os.path.join(cfg, "projects")
+    out, base = [], slug(old)
+    for name in sorted(os.listdir(pdir)):
+        if not (name == base or name.startswith(base + "-")):
+            continue
+        src = os.path.join(pdir, name)
+        path = session_cwd(src)
+        if path is None:
+            path = old_paths.get(name)  # memory-only folder: match a real subfolder
+        if path is None or not under(path, old):
+            continue  # a sibling such as OLD-other, or unknown
+        out.append((src, os.path.join(pdir, slug(moved(path, old, new))), path))
+    return out
+
+
+def merge_move(src, dst, log):
+    if not os.path.exists(dst):
+        shutil.move(src, dst)
+        return
+    for entry in os.listdir(src):
+        s, d = os.path.join(src, entry), os.path.join(dst, entry)
+        if os.path.isdir(s) and os.path.isdir(d):
+            merge_move(s, d, log)
+        elif os.path.exists(d):
+            log.append(f"kept both: {s} (target {d} already exists)")
+        else:
+            shutil.move(s, d)
+    if not os.listdir(src):
+        os.rmdir(src)
+
+
+def rewrite_cwds(project_dir, old, new):
+    pat = re.compile(r'("cwd":")' + re.escape(json.dumps(old)[1:-1]) + r'(?=["/])')
+    repl = r"\g<1>" + json.dumps(new)[1:-1].replace("\\", "\\\\")
+    n = 0
+    for f in glob.glob(os.path.join(project_dir, "**", "*.jsonl"), recursive=True):
+        with open(f, errors="surrogateescape") as fh:
+            text = fh.read()
+        new_text, k = pat.subn(repl, text)
+        if k:
+            with open(f, "w", errors="surrogateescape") as fh:
+                fh.write(new_text)
+            n += k
+    return n
+
+
+def backup(path, stamp):
+    shutil.copy2(path, f"{path}.bak-relocate-{stamp}")
+
+
+def rewrite_claude_json(path, old, new, stamp, apply):
+    with open(path) as fh:
+        data = json.load(fh)
+    projects = data.get("projects") or {}
+    keys = [k for k in projects if under(k, old)]
+    if apply and keys:
+        backup(path, stamp)
+        data["projects"] = {moved(k, old, new): v for k, v in projects.items()}
+        with open(path, "w") as fh:
+            json.dump(data, fh, indent=2)
+    return keys
+
+
+def rewrite_history(path, old, new, stamp, apply):
+    n, lines = 0, []
+    with open(path, errors="surrogateescape") as fh:
+        for line in fh:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                lines.append(line)
+                continue
+            p = rec.get("project")
+            if isinstance(p, str) and under(p, old):
+                rec["project"] = moved(p, old, new)
+                n += 1
+                line = json.dumps(rec, ensure_ascii=False) + "\n"
+            lines.append(line)
+    if apply and n:
+        backup(path, stamp)
+        with open(path, "w", errors="surrogateescape") as fh:
+            fh.writelines(lines)
+    return n
+
+
+def mentions(roots, old):
+    hits = []
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for d in subdirs(root):
+            for f in os.listdir(d):
+                p = os.path.join(d, f)
+                if not os.path.isfile(p) or os.path.splitext(f)[1] not in TEXT_EXT or os.path.getsize(p) > 2_000_000:
+                    continue
+                try:
+                    with open(p, errors="ignore") as fh:
+                        for i, line in enumerate(fh, 1):
+                            if old in line:
+                                hits.append(f"{p}:{i}: {line.strip()[:160]}")
+                except OSError:
+                    pass
+    return hits
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("old")
+    ap.add_argument("new")
+    ap.add_argument("--apply", action="store_true", help="do it (default: print the plan only)")
+    ap.add_argument("--config-dir", action="append", default=[], help="Claude config dir (repeatable)")
+    ap.add_argument("--search", action="append", default=[], help="extra root to scan for mentions of OLD")
+    a = ap.parse_args()
+    old = os.path.abspath(os.path.expanduser(a.old)).rstrip("/")
+    new = os.path.abspath(os.path.expanduser(a.new)).rstrip("/")
+    stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+
+    if not os.path.isdir(old):
+        sys.exit(f"not a folder: {old}")
+    if os.path.exists(new):
+        sys.exit(f"target already exists: {new}")
+    if not os.path.isdir(os.path.dirname(new)):
+        sys.exit(f"parent of target missing: {os.path.dirname(new)}")
+    if under(new, old):
+        sys.exit("target is inside the source")
+
+    old_paths = {slug(d): d for d in subdirs(old)}
+    mode = "APPLY" if a.apply else "DRY RUN (add --apply to do it)"
+    print(f"{mode}\n  move {old}\n    -> {new}")
+
+    log = []
+    cfgs = config_dirs(a.config_dir)
+    plans = {cfg: plan_projects(cfg, old, new, old_paths) for cfg in cfgs}
+    for cfg in cfgs:
+        print(f"\n[{cfg}]")
+        for src, dst, path in plans[cfg]:
+            merge = " (merge into existing)" if os.path.exists(dst) else ""
+            print(f"  projects/{os.path.basename(src)} -> {os.path.basename(dst)}{merge}")
+        cj = claude_json(cfg)
+        if cj:
+            keys = rewrite_claude_json(cj, old, new, stamp, apply=False)
+            if keys:
+                print(f"  {os.path.basename(cj)}: {len(keys)} project key(s)")
+        hist = os.path.join(cfg, "history.jsonl")
+        if os.path.exists(hist):
+            n = rewrite_history(hist, old, new, stamp, apply=False)
+            if n:
+                print(f"  history.jsonl: {n} entr{'y' if n == 1 else 'ies'}")
+
+    if a.apply:
+        shutil.move(old, new)
+        for cfg in cfgs:
+            for src, dst, path in plans[cfg]:
+                merge_move(src, dst, log)
+                n = rewrite_cwds(dst, old, new)
+                log.append(f"{os.path.basename(dst)}: {n} cwd value(s) rewritten")
+            cj = claude_json(cfg)
+            if cj:
+                rewrite_claude_json(cj, old, new, stamp, apply=True)
+            hist = os.path.join(cfg, "history.jsonl")
+            if os.path.exists(hist):
+                rewrite_history(hist, old, new, stamp, apply=True)
+        for d in subdirs(new):
+            if os.path.exists(os.path.join(d, ".git")):
+                r = subprocess.run(["git", "-C", d, "worktree", "repair"], capture_output=True, text=True)
+                log.append(f"git worktree repair in {d}: {'ok' if r.returncode == 0 else r.stderr.strip()}")
+        print("\nDone:")
+        for line in log:
+            print(f"  {line}")
+
+    roots = [new if a.apply else old] + [os.path.expanduser(r) for r in a.search]
+    hits = mentions(roots, old)
+    print(f"\nFiles still mentioning {old} ({len(hits)}):")
+    for h in hits[:200]:
+        print(f"  {h}")
+    if len(hits) > 200:
+        print(f"  … {len(hits) - 200} more")
+
+
+if __name__ == "__main__":
+    main()
