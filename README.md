@@ -7,7 +7,8 @@ These skills shell out to `omarchy` commands and read files under
 `/usr/share/omarchy/`. **They need Omarchy to be installed**; on any other
 distro they will not work — except `discord-notify`, which only borrows
 Omarchy's agent icons and degrades to no icon without them, and
-`relocate-project`, which only needs Python 3.
+`relocate-project` and `skills-upkeep`, which need only Python 3 (and `gh` and
+`npx` for the second).
 
 ## Install
 
@@ -31,6 +32,7 @@ npx skills add 0xHouss/skills -a claude-code -g
 | [`omarchy-notify`](skills/omarchy-notify) | Lets an agent session reach you by desktop notification when you are not watching it, branded with that agent's own icon. |
 | [`discord-notify`](skills/discord-notify) | The same, over a Discord webhook, so a session can reach you when you are away from the machine. **Needs [a webhook URL](#setup)** — it is the one skill here with setup. |
 | [`relocate-project`](skills/relocate-project) | Moves or renames a project folder and carries the agent state keyed by its path: Claude Code's memory and sessions in every config dir, `.claude.json` and history entries, git worktrees. Lists every file still mentioning the old path. Dry run by default. Needs Python 3. |
+| [`skills-upkeep`](skills/skills-upkeep) | Audits the agent skills installed globally and in each project (source, usage from transcripts, context cost), checks them against their upstream repos file by file, and updates a repo's committed skills without rewriting its `skills-lock.json`. Needs Python 3, `gh` and `npx`. |
 
 ## omarchy-notify
 
