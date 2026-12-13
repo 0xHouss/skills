@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Check a codebase tour before handing it over.
+
+usage: check-tour TOUR_DIR [--repo REPO_DIR]
+
+Reports, per page:
+  - broken links and images (relative ones only)
+  - pages the index cannot reach by following links
+  - pages with no <figure class="diagram"> (glossary.html is exempt)
+  - prose over the page's budget (body data-depth: 0 -> 200, 1 -> 250,
+    2 -> 400 words); prose is the text in <main> outside <figure>, <nav>,
+    <code> and <a class="card">; glossary.html has no budget
+  - with --repo: <code class="path"> entries that do not exist in the repo
+    (a trailing :line is ignored)
+Prints OK and exits 0 when nothing is wrong, else exits 1.
+"""
+import argparse, os, re, sys
+from collections import deque
+from html.parser import HTMLParser
+from urllib.parse import urlsplit, unquote
+
+BUDGET = {0: 200, 1: 250, 2: 400}
+SKIP = {"figure", "nav", "code", "script", "style"}
+
+
+class Page(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.depth, self.links, self.assets, self.paths = None, [], [], []
+        self.figures, self.words = 0, 0
+        self.stack, self.in_main, self.skip, self.path_buf = [], 0, 0, None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = (a.get("class") or "").split()
+        if tag == "body" and a.get("data-depth", "").isdigit():
+            self.depth = int(a["data-depth"])
+        if tag == "a" and a.get("href"):
+            self.links.append(a["href"])
+        if tag in ("img", "source", "script", "link"):
+            for key in ("src", "srcset", "href"):
+                if a.get(key):
+                    self.assets.append(a[key].split()[0])
+        if tag == "figure" and "diagram" in cls:
+            self.figures += 1
+        if tag == "code" and "path" in cls:
+            self.path_buf = ""
+        if tag in ("img", "source", "link", "meta", "br", "hr", "input"):
+            return
+        quiet = tag in SKIP or (tag == "a" and "card" in cls)
+        self.stack.append((tag, quiet))
+        if tag == "main":
+            self.in_main += 1
+        if quiet:
+            self.skip += 1
+
+    def handle_endtag(self, tag):
+        if tag == "code" and self.path_buf is not None:
+            self.paths.append(self.path_buf.strip())
+            self.path_buf = None
+        while self.stack:
+            t, quiet = self.stack.pop()
+            if quiet:
+                self.skip -= 1
+            if t == "main":
+                self.in_main -= 1
+            if t == tag:
+                break
+
+    def handle_data(self, data):
+        if self.path_buf is not None:
+            self.path_buf += data
+        if self.in_main and not self.skip:
+            self.words += len(re.findall(r"[\w'’-]+", data))
+
+
+def local(target):
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc or target.startswith(("#", "mailto:")):
+        return None
+    return unquote(parts.path) or None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("tour")
+    ap.add_argument("--repo")
+    args = ap.parse_args()
+    tour = os.path.abspath(args.tour)
+    pages = {}
+    for root, _, files in os.walk(tour):
+        for f in files:
+            if f.endswith(".html"):
+                path = os.path.join(root, f)
+                p = Page()
+                with open(path, encoding="utf-8") as fh:
+                    p.feed(fh.read())
+                pages[os.path.relpath(path, tour)] = p
+
+    problems = []
+    if "index.html" not in pages:
+        problems.append("index.html: missing")
+
+    for name, p in sorted(pages.items()):
+        here = os.path.dirname(os.path.join(tour, name))
+        for target in p.links + p.assets:
+            rel = local(target)
+            if rel and not os.path.exists(os.path.normpath(os.path.join(here, rel))):
+                problems.append(f"{name}: broken link or image {target}")
+        reference = os.path.basename(name) == "glossary.html"
+        if p.figures == 0 and not reference:
+            problems.append(f"{name}: no <figure class=\"diagram\">")
+        if p.depth is None:
+            problems.append(f"{name}: <body> has no data-depth")
+        elif p.words > BUDGET.get(p.depth, 400) and not reference:
+            problems.append(f"{name}: {p.words} words of prose, budget {BUDGET.get(p.depth, 400)} at depth {p.depth}")
+        if args.repo:
+            for cited in p.paths:
+                clean = re.sub(r":\d+(-\d+)?$", "", cited)
+                if any(c in clean for c in "*{}<>") or not clean:
+                    continue
+                if not os.path.exists(os.path.join(args.repo, clean)):
+                    problems.append(f"{name}: cited path not in repo: {cited}")
+
+    if "index.html" in pages:
+        seen, queue = {"index.html"}, deque(["index.html"])
+        while queue:
+            cur = queue.popleft()
+            here = os.path.dirname(cur)
+            for target in pages[cur].links:
+                rel = local(target)
+                if not rel or not rel.endswith(".html"):
+                    continue
+                nxt = os.path.normpath(os.path.join(here, rel))
+                if nxt in pages and nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        for name in sorted(set(pages) - seen):
+            problems.append(f"{name}: not reachable from index.html")
+
+    for name, p in sorted(pages.items()):
+        print(f"  {name:32} depth {p.depth}  {p.words:4} words  {p.figures} diagram(s)")
+    if problems:
+        print("\n".join(problems))
+        sys.exit(1)
+    print("OK")
+
+
+if __name__ == "__main__":
+    main()

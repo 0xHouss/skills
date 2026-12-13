@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Turn a Mermaid file into tour diagrams, written next to it:
+#   <name>.excalidraw   editable scene (open it in Excalidraw to tweak by hand)
+#   <name>.svg          light, transparent background, fonts embedded
+#   <name>-dark.svg     dark, transparent background
+#   .preview/<name>.png a 2x PNG to look at before using the diagram
+#
+# usage: diagram <file.mmd> [--elbow]
+# exit 0 drawn · 1 Mermaid error (the message names the line) · 2 usage
+# exit 3 no Excalidraw CLI or no browser: fall back to in-page Mermaid
+set -euo pipefail
+
+mmd=${1:-}
+[[ -f $mmd && $mmd == *.mmd ]] || { echo "usage: diagram <file.mmd> [--elbow]" >&2; exit 2; }
+shift
+dir=$(dirname "$mmd")
+name=$(basename "$mmd" .mmd)
+
+if command -v excalidraw >/dev/null; then
+  xd=(excalidraw)
+elif command -v npx >/dev/null; then
+  xd=(npx --yes @excalidraw/cli)
+else
+  echo "no Excalidraw CLI and no npx: use <pre class=\"mermaid\"> in the page" >&2
+  exit 3
+fi
+
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+run() {
+  if ! "${xd[@]}" "$@" >"$log" 2>&1; then
+    if grep -qiE 'browser|chrom|firefox|executable' "$log"; then
+      cat "$log" >&2
+      echo "no usable browser for the Excalidraw CLI: use <pre class=\"mermaid\"> in the page" >&2
+      exit 3
+    fi
+    cat "$log" >&2
+    exit 1
+  fi
+}
+
+scene="$dir/$name.excalidraw"
+run mermaid "$mmd" --out "$scene" "$@"
+
+count=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["elements"]))' "$scene")
+if [[ $count -le 1 ]]; then
+  echo "warning: $name became one image ($count element), so it is not editable." >&2
+  echo "  Use a flowchart, sequence, class, ER, state or timeline diagram instead." >&2
+fi
+
+run render "$scene" --out "$dir/$name.svg" --transparent
+run render "$scene" --out "$dir/$name-dark.svg" --transparent --theme dark
+mkdir -p "$dir/.preview"
+run render "$scene" --out "$dir/.preview/$name.png" --scale 2
+
+echo "drew $name: $count elements"
+echo "  look at: $dir/.preview/$name.png"
