@@ -9,7 +9,8 @@ distro they will not work — except `discord-notify`, which only borrows
 Omarchy's agent icons and degrades to no icon without them, and
 `relocate-project` and `skills-upkeep`, which need only Python 3 (and `gh` and
 `npx` for the second), and `codebase-tour`, which needs Python 3 and draws with
-the Excalidraw CLI and a Chromium-family browser when they are there.
+the Excalidraw CLI and a Chromium-family browser when they are there, and
+`reverse-teach`, which needs nothing at all.
 
 ## Install
 
@@ -35,6 +36,7 @@ npx skills add 0xHouss/skills -a claude-code -g
 | [`relocate-project`](skills/relocate-project) | Moves or renames a project folder and carries the agent state keyed by its path: Claude Code's memory and sessions in every config dir, `.claude.json` and history entries, git worktrees. Lists every file still mentioning the old path. Dry run by default. Needs Python 3. |
 | [`skills-upkeep`](skills/skills-upkeep) | Audits the agent skills installed globally and in each project (source, usage from transcripts, context cost), checks them against their upstream repos file by file, and updates a repo's committed skills without rewriting its `skills-lock.json`. Needs Python 3, `gh` and `npx`. |
 | [`codebase-tour`](skills/codebase-tour) | Builds a layered, diagram-first HTML tour of a codebase for someone new to it: one overview page linking to a page per journey or part, and detail pages below those. Draws hand-drawn diagrams from Mermaid with the Excalidraw CLI, in light and dark, and checks links, word budgets and that every cited path exists. Run it with `/codebase-tour`: agents never start it on their own. Needs Python 3; uses `excalidraw` (or `npx`) and Chromium when present. |
+| [`reverse-teach`](skills/reverse-teach) | Flips the usual roles: you teach a topic to the agent, which plays a curious student and keeps asking questions (why, how, what if, give me an example) until you hit the edge of what you understand. Ends with a debrief of what you explained well, your gaps and what to read next. |
 
 ## omarchy-notify
 
