@@ -1,6 +1,7 @@
 ---
 name: codebase-tour
-description: Build a layered, diagram-first HTML tour of a codebase for someone new to it: one overview page linking to deeper pages per topic. Use when the user asks for a tour or onboarding, or wants to understand a project they are new to.
+description: Build a layered, diagram-first HTML tour of a codebase for someone new to it.
+disable-model-invocation: true
 ---
 
 # Codebase tour
