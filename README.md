@@ -10,7 +10,8 @@ Omarchy's agent icons and degrades to no icon without them, and
 `relocate-project` and `skills-upkeep`, which need only Python 3 (and `gh` and
 `npx` for the second), and `codebase-tour`, which needs Python 3 and draws with
 the Excalidraw CLI and a Chromium-family browser when they are there,
-`file-upload`, which needs `gh` 2.99 or later, and `reverse-teach`, which
+`file-upload`, which needs `gh` 2.99 or later, `babysit-pr`, which needs
+Python 3 and `gh` and watches through T3 Code, and `reverse-teach`, which
 needs nothing at all.
 
 ## Install
@@ -39,6 +40,7 @@ npx skills add 0xHouss/skills -a claude-code -g
 | [`codebase-tour`](skills/codebase-tour) | Builds a layered, diagram-first HTML tour of a codebase for someone new to it: one overview page linking to a page per journey or part, and detail pages below those. Draws hand-drawn diagrams from Mermaid with the Excalidraw CLI, in light and dark, and checks links, word budgets and that every cited path exists. Run it with `/codebase-tour`: agents never start it on their own. Needs Python 3; uses `excalidraw` (or `npx`) and Chromium when present. |
 | [`reverse-teach`](skills/reverse-teach) | Flips the usual roles: you teach a topic to the agent, which plays a curious student and keeps asking questions (why, how, what if, give me an example) until you hit the edge of what you understand. Ends with a debrief of what you explained well, your gaps and what to read next. |
 | [`file-upload`](skills/file-upload) | Attaches before/after screenshots and screen recordings to a GitHub PR, issue or comment as evidence, uploaded by `gh --attach` to GitHub's own storage: no other host, no browser. Covers capturing the "before" from the base branch, framing the pair alike, video conversion and size limits, and checking the rendered result. From an idea of Theo Browne's. Needs `gh` 2.99 or later. |
+| [`babysit-pr`](skills/babysit-pr) | Sees a pull request through CI and human review to its merge: fixes real check failures, applies obvious review fixes on its own and brings logic changes and disagreements to you first, keeps the branch current the repo's way, and merges only when you asked. Its `pr-state` script reads a PR in one call from any folder. Adapted from Theo Browne's [tstack](https://github.com/t3dotgg/tstack). Needs Python 3 and `gh`; watching needs T3 Code. |
 
 ## omarchy-notify
 

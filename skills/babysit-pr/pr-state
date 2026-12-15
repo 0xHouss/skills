@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""pr-state: one snapshot of a pull request, for an agent deciding what to do.
+
+  pr-state [--update-style] <pr-url>
+  pr-state [--update-style] <owner/repo> <number>
+
+Works from any folder (it never reads the local checkout), so it also works
+from a folder that holds several repositories.
+
+Prints:
+  - head commit, base branch, merge state (CLEAN, BEHIND, DIRTY, BLOCKED, ...),
+    review decision
+  - checks on the head commit: failed and pending ones by name, then a count
+  - open review threads whose last comment is not from the PR author, with
+    the comment id to reply to and the thread id to resolve
+  - reviews and top-level comments from others since the head commit,
+    newest last
+
+--update-style adds how the repo's last 20 PRs merged into the same base
+were kept up to date: how many merged the base into their branch, and how
+many were force-pushed (a sign of rebasing).
+
+Exit codes: 0 printed, 2 bad arguments or the PR could not be read.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+
+QUERY = """
+query($owner: String!, $name: String!, $n: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $n) {
+      url title state isDraft author { login }
+      baseRefName headRefName headRefOid mergeStateStatus reviewDecision
+      commits(last: 1) { nodes { commit { committedDate
+        statusCheckRollup { contexts(first: 100) { nodes {
+          __typename
+          ... on CheckRun { name status conclusion detailsUrl }
+          ... on StatusContext { context state targetUrl }
+        } } }
+      } } }
+      reviewThreads(first: 100) { nodes {
+        id isResolved isOutdated path line
+        comments(last: 20) { nodes { databaseId author { login } createdAt body } }
+      } }
+      reviews(last: 30) { nodes { author { login } state submittedAt body } }
+      comments(last: 30) { nodes { author { login } createdAt body url } }
+    }
+  }
+}
+"""
+
+UPDATE_STYLE_QUERY = """
+query($owner: String!, $name: String!, $base: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(baseRefName: $base, states: MERGED, last: 20) { nodes {
+      commits(last: 100) { nodes { commit { messageHeadline } } }
+      timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], first: 1) { nodes { __typename } }
+    } }
+  }
+}
+"""
+
+FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+
+
+def die(msg: str) -> None:
+    print(f"pr-state: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def graphql(query: str, **variables: object) -> dict:
+    args = ["gh", "api", "graphql", "-f", f"query={query}"]
+    for key, value in variables.items():
+        args += ["-F", f"{key}={value}"]
+    proc = subprocess.run(args, capture_output=True, text=True)
+    if proc.returncode != 0:
+        die(proc.stderr.strip() or "gh api failed")
+    return json.loads(proc.stdout).get("data") or {}
+
+
+def parse_args(argv: list[str]) -> tuple[str, str, int]:
+    if len(argv) == 1:
+        m = re.match(r"https?://github\.com/([^/]+)/([^/]+)/pull/(\d+)", argv[0])
+        if not m:
+            die("expected a github.com pull request URL")
+        return m.group(1), m.group(2), int(m.group(3))
+    if len(argv) == 2 and "/" in argv[0] and argv[1].isdigit():
+        owner, name = argv[0].split("/", 1)
+        return owner, name, int(argv[1])
+    die("usage: pr-state <pr-url> | pr-state <owner/repo> <number>")
+    raise AssertionError
+
+
+def short(text: str, width: int = 300) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def login(node: dict) -> str:
+    return (node.get("author") or {}).get("login") or "ghost"
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    update_style = "--update-style" in argv
+    owner, name, number = parse_args([a for a in argv if a != "--update-style"])
+    pr = (graphql(QUERY, owner=owner, name=name, n=number).get("repository") or {}).get("pullRequest")
+    if not pr:
+        die(f"no pull request {owner}/{name}#{number}")
+
+    author = login(pr)
+    head = pr["commits"]["nodes"][0]["commit"]
+    head_time = head["committedDate"]
+
+    print(f"{pr['url']}  {pr['title']}")
+    print(f"state {pr['state']}{' (draft)' if pr['isDraft'] else ''}  "
+          f"head {pr['headRefOid'][:8]} ({pr['headRefName']} -> {pr['baseRefName']})  "
+          f"merge {pr['mergeStateStatus']}  review {pr['reviewDecision'] or 'NONE'}")
+
+    # Checks on the head commit.
+    contexts = ((head.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes") or []
+    failed, pending, passed = [], [], 0
+    for c in contexts:
+        if c["__typename"] == "CheckRun":
+            label, link = c["name"], c.get("detailsUrl") or ""
+            result = c["conclusion"] if c["status"] == "COMPLETED" else None
+        else:
+            label, link = c["context"], c.get("targetUrl") or ""
+            result = None if c["state"] in ("PENDING", "EXPECTED") else c["state"]
+        if result is None:
+            pending.append(label)
+        elif result in FAILED:
+            failed.append(f"{label} ({result.lower()}) {link}".rstrip())
+        elif result in PASSED:
+            passed += 1
+    print(f"\nchecks on head: {len(failed)} failed, {len(pending)} pending, {passed} passed"
+          + ("" if contexts else " (no checks)"))
+    for f in failed:
+        print(f"  FAILED  {f}")
+    for p in pending:
+        print(f"  pending {p}")
+
+    # Review threads waiting on the author.
+    waiting = []
+    for t in pr["reviewThreads"]["nodes"]:
+        comments = t["comments"]["nodes"]
+        if t["isResolved"] or not comments or login(comments[-1]) == author:
+            continue
+        waiting.append((t, comments))
+    print(f"\nopen threads waiting on {author}: {len(waiting)}")
+    for t, comments in waiting:
+        last = comments[-1]
+        where = f"{t['path']}:{t['line']}" if t["line"] else f"{t['path']} (outdated)"
+        print(f"- {where}  thread {t['id']}  reply-to {comments[0]['databaseId']}")
+        for c in comments[-3:]:
+            print(f"    {login(c)} {c['createdAt'][:16]}: {short(c['body'])}")
+
+    # Reviews and top-level comments from others since the head commit.
+    since = []
+    for r in pr["reviews"]["nodes"]:
+        if login(r) != author and (r["submittedAt"] or "") > head_time and (r["body"] or r["state"] != "COMMENTED"):
+            since.append((r["submittedAt"], f"review {r['state']} by {login(r)}: {short(r['body'])}"))
+    for c in pr["comments"]["nodes"]:
+        if login(c) != author and c["createdAt"] > head_time:
+            since.append((c["createdAt"], f"comment by {login(c)}: {short(c['body'])}  {c['url']}"))
+    since.sort()
+    print(f"\nreviews and comments from others since the head commit ({head_time[:16]}): {len(since)}")
+    for when, line in since:
+        print(f"- {when[:16]} {line}")
+
+    if update_style:
+        base = pr["baseRefName"]
+        merge_re = re.compile(rf"Merge (remote-tracking )?branch '(origin/)?{re.escape(base)}'")
+        prs = graphql(UPDATE_STYLE_QUERY, owner=owner, name=name, base=base)["repository"]["pullRequests"]["nodes"]
+        merged_in = sum(1 for p in prs if any(merge_re.match(c["commit"]["messageHeadline"]) for c in p["commits"]["nodes"]))
+        forced = sum(1 for p in prs if p["timelineItems"]["nodes"])
+        print(f"\nlast {len(prs)} PRs merged into {base}: {merged_in} merged {base} into their branch, {forced} were force-pushed")
+
+
+if __name__ == "__main__":
+    main()
