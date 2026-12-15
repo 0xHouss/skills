@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# ideas: the append-only log of a brainstorming session, DIR/ideas.md.
+#
+#   ---
+#   topic: Onboarding flow for a budgeting app
+#   goal: lift week-1 retention
+#   mode: partner
+#   created: 2026-12-15T14:22
+#   ---
+#
+#   - (technique) started SCAMPER
+#   - (idea by user) skip the signup wall: let people try with sample data first
+#   - (question) is open-banking consent too heavy for step one?
+#
+# Entries are only ever added at the end; nothing is edited, reordered or removed.
+# Rewritten in bash from BMAD-METHOD's ideas.py (MIT, see ../LICENSE).
+
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+usage:
+  ideas start DIR --topic T [--goal G] [--mode M]            create DIR/ideas.md
+  ideas add   DIR [--type T] [--by W] --text S [--text S ...]  append one entry per --text
+  ideas set   DIR KEY VALUE                                  set a header field (status, mode)
+  ideas open  [ROOT ...]                                     list the unfinished sessions under each
+                                                             ROOT (default: ./brainstorms)
+EOF
+  exit 2
+}
+die() { echo "error: $*" >&2; exit 2; }
+oneline() { printf '%s' "$1" | tr -s '\n\r\t ' ' ' | sed 's/^ //; s/ $//'; }
+
+# Path of DIR's log, checked to exist and to start with a header.
+log_of() {
+  local f="$1/ideas.md"
+  [[ -f $f ]] || die "no ideas.md in $1; run start first"
+  [[ $(head -n1 "$f") == --- ]] || die "$f has no header"
+  printf '%s' "$f"
+}
+# A header field's value ("" when absent).
+field() { awk -v k="$2: " 'NR==1{next} /^---$/{exit} index($0,k)==1{print substr($0,length(k)+1); exit}' "$1"; }
+entries() { awk 'h>=2 && /^- /{n++} /^---$/{h++} END{print n+0}' "$1"; }
+
+cmd_start() {
+  (($#)) || usage
+  local dir=$1 topic='' goal='' mode=''; shift
+  while (($#)); do
+    case $1 in
+      --topic) topic=${2:?--topic needs a value}; shift 2 ;;
+      --goal) goal=${2:?--goal needs a value}; shift 2 ;;
+      --mode) mode=${2:?--mode needs a value}; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [[ $topic ]] || die "--topic is required"
+  local f="$dir/ideas.md"
+  [[ -e $f ]] && die "$f already exists; add to it, or resume the session"
+  mkdir -p "$dir"
+  {
+    echo ---
+    echo "topic: $(oneline "$topic")"
+    [[ $goal ]] && echo "goal: $(oneline "$goal")"
+    [[ $mode ]] && echo "mode: $(oneline "$mode")"
+    echo "created: $(date +%Y-%m-%dT%H:%M)"
+    echo ---
+  } >"$f"
+  echo "$f"
+}
+
+cmd_add() {
+  (($#)) || usage
+  local dir=$1 type='' by='' texts=(); shift
+  while (($#)); do
+    case $1 in
+      --type) type=${2:?--type needs a value}; shift 2 ;;
+      --by) by=${2:?--by needs a value}; shift 2 ;;
+      --text) texts+=("${2?--text needs a value}"); shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  ((${#texts[@]})) || die "nothing to add: pass --text"
+  local f; f=$(log_of "$dir")
+  local tag=$type
+  [[ $by ]] && tag="${tag:+$tag }by $by"
+  local prefix='- '
+  [[ $tag ]] && prefix="- ($tag) "
+  # A log cut off mid-line gets its newline back; the first entry sits one blank line under the header.
+  [[ -n $(tail -c1 "$f") ]] && echo >>"$f"
+  [[ $(tail -n1 "$f") == --- ]] && echo >>"$f"
+  local t
+  for t in "${texts[@]}"; do printf '%s%s\n' "$prefix" "$(oneline "$t")" >>"$f"; done
+  echo "$f: $(entries "$f") entries"
+}
+
+cmd_set() {
+  (($# == 3)) || usage
+  local dir=$1 key=$2 value; value=$(oneline "$3")
+  [[ $key =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || die "KEY must be a plain word, got '$key'"
+  local f; f=$(log_of "$dir")
+  local tmp; tmp=$(mktemp "$f.XXXXXX")
+  # Whole-file write through a temp file, so a crash never leaves half a log.
+  K=$key V=$value awk '
+    NR == 1 { print; head = 1; next }
+    head && $0 == "---" { if (!done) print ENVIRON["K"] ": " ENVIRON["V"]; head = 0; print; next }
+    head && index($0, ENVIRON["K"] ": ") == 1 { print ENVIRON["K"] ": " ENVIRON["V"]; done = 1; next }
+    { print }' "$f" >"$tmp" && mv "$tmp" "$f"
+  echo "$f: $key: $value"
+}
+
+cmd_open() {
+  (($#)) || set -- brainstorms
+  local root f found=0
+  for root in "$@"; do
+    [[ -d $root ]] || continue
+    for f in "$root"/*/ideas.md; do
+      [[ -f $f && $(head -n1 "$f") == --- ]] || continue
+      [[ $(field "$f" status) == complete ]] && continue
+      found=1
+      printf '%s | %s | mode %s | %s entries | last changed %s\n' \
+        "$f" "$(field "$f" topic)" "$(field "$f" mode)" "$(entries "$f")" "$(date -r "$f" +%Y-%m-%dT%H:%M)"
+    done
+  done
+  ((found)) || echo "no unfinished sessions"
+}
+
+(($#)) || usage
+cmd=$1; shift
+case $cmd in
+  start | add | set | open) "cmd_$cmd" "$@" ;;
+  *) usage ;;
+esac

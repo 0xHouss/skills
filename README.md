@@ -11,8 +11,8 @@ Omarchy's agent icons and degrades to no icon without them, and
 `npx` for the second), and `codebase-tour`, which needs Python 3 and draws with
 the Excalidraw CLI and a Chromium-family browser when they are there,
 `file-upload`, which needs `gh` 2.99 or later, `babysit-pr`, which needs
-Python 3 and `gh` and watches through T3 Code, and `reverse-teach`, which
-needs nothing at all.
+Python 3 and `gh` and watches through T3 Code, `reverse-teach`, which
+needs nothing at all, and `brainstorm`, which needs only bash.
 
 ## Install
 
@@ -41,6 +41,7 @@ npx skills add 0xHouss/skills -a claude-code -g
 | [`reverse-teach`](skills/reverse-teach) | Flips the usual roles: you teach a topic to the agent, which plays a curious student and keeps asking questions (why, how, what if, give me an example) until you hit the edge of what you understand. Ends with a debrief of what you explained well, your gaps and what to read next. |
 | [`file-upload`](skills/file-upload) | Attaches before/after screenshots and screen recordings to a GitHub PR, issue or comment as evidence, uploaded by `gh --attach` to GitHub's own storage: no other host, no browser. Covers capturing the "before" from the base branch, framing the pair alike, video conversion and size limits, and checking the rendered result. From an idea of Theo Browne's. Needs `gh` 2.99 or later. |
 | [`babysit-pr`](skills/babysit-pr) | Sees a pull request through CI and human review to its merge: fixes real check failures, applies obvious review fixes on its own and brings logic changes and disagreements to you first, keeps the branch current the repo's way, and merges only when you asked. Its `pr-state` script reads a PR in one call from any folder. Adapted from Theo Browne's [tstack](https://github.com/t3dotgg/tstack). Needs Python 3 and `gh`; watching needs T3 Code. |
+| [`brainstorm`](skills/brainstorm) | Runs a brainstorming session that pushes far past the obvious: you pick a stance (the agent only asks questions, trades ideas with you, or ideates alone) and techniques from a library of 108 in 13 categories, through a picker page or in chat. It aims past 100 ideas, switches technique to shift angle, logs every idea to `ideas.md` so a session can be resumed, converges only when you ask, and ends with a one-off HTML keepsake. Adapted from [BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD)'s `bmad-brainstorming` (MIT), without the BMAD setup. Needs only bash. |
 
 ## omarchy-notify
 

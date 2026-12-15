@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# techniques: look up the brainstorming technique library, ../assets/techniques.tsv,
+# without loading all of it into context. One technique per line, tab-separated:
+# category, technique_name, description, provenance, good_for, audience.
+# Rewritten in bash from BMAD-METHOD's brain.py (MIT, see ../LICENSE).
+
+set -euo pipefail
+
+file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/assets/techniques.tsv"
+
+usage() {
+  cat >&2 <<'EOF'
+usage:
+  techniques categories                          category names and counts
+  techniques list --category C [--category C ...]  name and gist for those categories
+  techniques list --all                          the whole library (large: only on purpose)
+  techniques random [--category C ...] [-n N]    draw N techniques at random (default 1)
+  techniques show NAME [NAME ...]                full entry for each named technique
+EOF
+  exit 2
+}
+
+# Rows (without the header) whose category is in $CATS (|-separated, any case; empty = all).
+rows() {
+  CATS=${1:-} awk -F'\t' '
+    BEGIN { n = split(tolower(ENVIRON["CATS"]), c, "|"); for (i = 1; i <= n; i++) want[c[i]] = 1 }
+    NR > 1 && (n == 0 || tolower($1) in want)' "$file"
+}
+index_lines() { awk -F'\t' '{ print $1 "\t" $2 "\t" $3 }'; }
+
+cmd=${1:-}; (($#)) && shift
+cats='' all=0 n=1
+case $cmd in
+  categories)
+    rows | cut -f1 | sort | uniq -c | awk '{ print $2 "\t" $1 }'
+    ;;
+  list | random)
+    while (($#)); do
+      case $1 in
+        --category) cats+="${cats:+|}${2:?--category needs a value}"; shift 2 ;;
+        --all) [[ $cmd == list ]] || usage; all=1; shift ;;
+        -n) [[ $cmd == random && ${2:-} =~ ^[0-9]+$ ]] || usage; n=$2; shift 2 ;;
+        *) usage ;;
+      esac
+    done
+    if [[ $cmd == list && -z $cats && $all == 0 ]]; then
+      echo "error: list needs --category (or --all, on purpose). Use categories for the map, or random to draw blind." >&2
+      exit 2
+    fi
+    out=$(rows "$cats")
+    [[ $out ]] || { echo "no techniques match" >&2; exit 1; }
+    if [[ $cmd == random ]]; then shuf -n "$n" <<<"$out" | index_lines; else index_lines <<<"$out"; fi
+    ;;
+  show)
+    (($#)) || usage
+    status=0 first=1
+    for name in "$@"; do
+      ((first)) || echo
+      first=0
+      NAME=$name awk -F'\t' '
+        NR > 1 && tolower($2) == tolower(ENVIRON["NAME"]) {
+          print "## " $2 "  [" $1 "]"; print $3
+          if ($5 != "") { g = $5; gsub(/\|/, ", ", g); print "Good for: " g }
+          if ($6 != "") print "Audience: " $6
+          found = 1; exit
+        }
+        END { exit !found }' "$file" || { echo "not found: $name" >&2; status=1; }
+    done
+    exit $status
+    ;;
+  *) usage ;;
+esac
