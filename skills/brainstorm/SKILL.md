@@ -18,7 +18,7 @@ The session runs in one of three **stances**, chosen by the user (said at the st
 - **Creative Partner**: you facilitate and play along, trading ideas.
 - **Ideate for me**: you run the whole session yourself and show them the result.
 
-Paths like `scripts/ideas` and `references/converge.md` are relative to this skill's folder. `{session}` is the session's folder: `brainstorms/<topic-slug>/` under the project root (the git top level, or the working directory outside a repo), unless the user names another place.
+Paths like `scripts/ideas` and `references/converge.md` are relative to this skill's folder. `{session}` is the session's folder, `<root>/<project>/<topic-slug>/`, unless the user names another place. `scripts/ideas root` prints `<root>` (`$BRAINSTORM_DIR`, else `~/Documents/Brainstorms`), which sits outside any repo so sessions never clutter one. `<project>` is the folder name of the project the topic is about: by default the current one (the git top level, else the working directory), or `general` for a topic tied to no project.
 
 ## Framing: hold this the whole run
 
@@ -38,7 +38,7 @@ These fight your defaults in every stance; hold them deliberately. The stance's 
 
 ## Start
 
-1. Run `scripts/ideas open` from the project root. It lists the unfinished sessions under `brainstorms/`; offer to resume one (`## Resuming`) or start fresh.
+1. Run `scripts/ideas open`. It lists the unfinished sessions of every project, one per line; offer to resume one (`## Resuming`) or start fresh.
 2. Ask one compound question: what are we brainstorming, what is the goal or the why behind it, and are there inputs or special requests? The why shapes technique choice and synthesis (*iPhone apps to build with your own kids* and *iPhone apps to win market share* point different ways). If the opening already made both clear, confirm instead of asking, and read anything they point you to. Derive the topic slug and bind `{session}`.
 3. Set the stance and the technique batch together with the **picker page**, `assets/picker.html`. Open it with `xdg-open` (`open` on macOS), then say in one message: *"It should open in your browser: compose your session, click **Copy prompt**, and paste the result back. If it didn't open, open `<absolute path>` yourself, or say 'let's do it in chat'."* You can't see their browser, so never claim it opened. The page holds only the techniques the skill shipped with: a row added to `assets/techniques.tsv` since is offered in chat.
    - Read the pasted block: the `Facilitation mode:` line gives the stance; the listed techniques (name and category, some tagged `(random pick)`) run as given; `invent N` and `you choose N` hand choices back to you (`## Techniques`).

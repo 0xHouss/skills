@@ -24,11 +24,14 @@ usage:
   ideas add   DIR [--type T] [--by W] --text S [--text S ...]  append one entry per --text
   ideas set   DIR KEY VALUE                                  set a header field (status, mode)
   ideas open  [ROOT ...]                                     list the unfinished sessions under each
-                                                             ROOT (default: ./brainstorms)
+                                                             ROOT (default: the brainstorms root)
+  ideas root                                                 print the brainstorms root:
+                                                             $BRAINSTORM_DIR, else ~/Documents/Brainstorms
 EOF
   exit 2
 }
 die() { echo "error: $*" >&2; exit 2; }
+root=${BRAINSTORM_DIR:-$HOME/Documents/Brainstorms}
 oneline() { printf '%s' "$1" | tr -s '\n\r\t ' ' ' | sed 's/^ //; s/ $//'; }
 
 # Path of DIR's log, checked to exist and to start with a header.
@@ -109,11 +112,12 @@ cmd_set() {
 }
 
 cmd_open() {
-  (($#)) || set -- brainstorms
-  local root f found=0
-  for root in "$@"; do
-    [[ -d $root ]] || continue
-    for f in "$root"/*/ideas.md; do
+  (($#)) || set -- "$root"
+  local r f found=0
+  for r in "$@"; do
+    [[ -d $r ]] || continue
+    # Sessions sit at ROOT/<project>/<topic>/, or one level up when ROOT is a project's folder.
+    for f in "$r"/*/ideas.md "$r"/*/*/ideas.md; do
       [[ -f $f && $(head -n1 "$f") == --- ]] || continue
       [[ $(field "$f" status) == complete ]] && continue
       found=1
@@ -128,5 +132,6 @@ cmd_open() {
 cmd=$1; shift
 case $cmd in
   start | add | set | open) "cmd_$cmd" "$@" ;;
+  root) echo "$root" ;;
   *) usage ;;
 esac
